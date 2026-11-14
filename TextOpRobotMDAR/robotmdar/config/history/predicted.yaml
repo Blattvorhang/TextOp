@@ -1,0 +1,8 @@
+# @package _global_
+defaults:
+  - _base
+  - _self_
+
+reference_history:
+  enabled: true
+  align_to_g1: null

@@ -1,0 +1,25 @@
+# @package _global_
+# Shared controller reference-history settings for planner input construction.
+reference_history:
+  enabled: true
+  # Project the switch frame using recent planner latency.
+  latency_compensation: true
+  latency_compensation_ema_alpha: 0.5
+  latency_bias_ema_alpha: 0.2  # visualization only; does not affect planning
+  latency_plot_path: ${experiment_dir}/latency_compensation.png
+  # null | spatial | history_reanchor.
+  align_to_g1: null
+  # Legacy representation-based joint gate settings (not used by the raw
+  # reference-history path).
+  anchor_state: real
+  anchor_gate:
+    # Nearby generated phases used to detect ordinary execution lag.
+    window: 4
+    # Normalized joint RMSE below/above which feedback is off/on.
+    low_threshold: 5.0
+    high_threshold: 5.5
+  # Optional joint phase search in raw reference states. When disabled, the
+  # tracking anchor is cursor_frame, independent of lookahead/latency.
+  phase_matching:
+    enabled: false
+    block_size: 8
