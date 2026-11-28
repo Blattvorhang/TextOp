@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import math
 import sys
 import time
@@ -118,7 +119,7 @@ def _cuda_synchronize(device: str) -> None:
 
 def _save_latency_diagnostics(samples: deque[dict[str, float]],
                               output_path: str | Path) -> None:
-    """Save per-plan latency prediction and bias curves."""
+    """Save publication-ready latency plots and component statistics."""
     if not samples:
         logger.info("No planner latency samples to save")
         return
@@ -135,35 +136,137 @@ def _save_latency_diagnostics(samples: deque[dict[str, float]],
     infer = np.asarray([sample["infer_ms"] for sample in samples])
     postprocess = np.asarray([sample["postprocess_ms"] for sample in samples])
     bias = np.asarray([sample["bias_ms"] for sample in samples])
-    bias_ema = np.asarray([sample["bias_ema_ms"] for sample in samples])
+    valid_prediction = np.isfinite(predicted) & np.isfinite(bias)
+    prediction_error = bias[valid_prediction]
 
-    figure = Figure(figsize=(11, 9), layout="constrained")
+    figure = Figure(figsize=(10, 3.7), layout="constrained")
     FigureCanvasAgg(figure)
-    latency_axis, component_axis, bias_axis = figure.subplots(
-        3, 1, sharex=True)
-    latency_axis.plot(plan_index, actual, label="actual planner latency", lw=1.5)
+    outer_grid = figure.add_gridspec(1, 2)
+    latency_grid = outer_grid[0].subgridspec(
+        2, 1, height_ratios=(1, 4), hspace=0.05)
+    budget_axis = figure.add_subplot(latency_grid[0])
+    latency_axis = figure.add_subplot(latency_grid[1], sharex=budget_axis)
+    error_axis = figure.add_subplot(outer_grid[1])
+
+    budget_axis.axhline(
+        500.0, color="#666666", linestyle="--", linewidth=1.2)
+    budget_axis.text(
+        0.98, 0.67, "2 Hz budget", ha="right", va="center",
+        transform=budget_axis.transAxes, fontsize=8, color="#555555")
+    budget_axis.set_ylim(475.0, 525.0)
+    budget_axis.set_yticks([500.0])
+    budget_axis.tick_params(axis="x", which="both", bottom=False,
+                            labelbottom=False)
+    budget_axis.spines["bottom"].set_visible(False)
+    budget_axis.grid(False)
+    budget_axis.set_title("(a) Actual vs. predicted latency")
+
     latency_axis.plot(
-        plan_index, predicted, label="predicted latency (pre-plan EMA)", lw=1.5)
+        plan_index, actual, color="#0072B2", label="Actual", lw=1.5)
+    latency_axis.plot(
+        plan_index, predicted, color="#D55E00", label="Pre-plan EMA", lw=1.5)
+    latency_axis.spines["top"].set_visible(False)
+    latency_axis.set_xlabel("Planning step")
     latency_axis.set_ylabel("Latency (ms)")
     latency_axis.grid(True, alpha=0.25)
-    latency_axis.legend()
+    latency_axis.legend(frameon=False)
 
-    component_axis.plot(plan_index, preprocess, label="preprocess", lw=1.2)
-    component_axis.plot(plan_index, infer, label="model inference", lw=1.2)
-    component_axis.plot(plan_index, postprocess, label="postprocess", lw=1.2)
-    component_axis.set_ylabel("Component time (ms)")
-    component_axis.grid(True, alpha=0.25)
-    component_axis.legend()
+    break_mark_size = 0.012
+    break_mark_style = {
+        "color": "black", "clip_on": False, "linewidth": 0.8,
+    }
+    budget_axis.plot(
+        (-break_mark_size, +break_mark_size),
+        (-break_mark_size, +break_mark_size),
+        transform=budget_axis.transAxes, **break_mark_style)
+    budget_axis.plot(
+        (1 - break_mark_size, 1 + break_mark_size),
+        (-break_mark_size, +break_mark_size),
+        transform=budget_axis.transAxes, **break_mark_style)
+    latency_axis.plot(
+        (-break_mark_size, +break_mark_size),
+        (1 - break_mark_size, 1 + break_mark_size),
+        transform=latency_axis.transAxes, **break_mark_style)
+    latency_axis.plot(
+        (1 - break_mark_size, 1 + break_mark_size),
+        (1 - break_mark_size, 1 + break_mark_size),
+        transform=latency_axis.transAxes, **break_mark_style)
 
-    bias_axis.axhline(0.0, color="black", lw=0.8, alpha=0.6)
-    bias_axis.plot(plan_index, bias, label="bias: actual - predicted", alpha=0.45)
-    bias_axis.plot(plan_index, bias_ema, label="bias EMA", lw=1.8)
-    bias_axis.set_xlabel("Inference index")
-    bias_axis.set_ylabel("Prediction bias (ms)")
-    bias_axis.grid(True, alpha=0.25)
-    bias_axis.legend()
-    figure.savefig(output_path, dpi=160)
-    logger.info("Saved {} planner latency samples to {}", len(samples), output_path)
+    error_axis.axvline(0.0, color="black", lw=0.8, alpha=0.6)
+    if prediction_error.size:
+        bin_count = max(8, min(20, int(np.ceil(np.sqrt(
+            prediction_error.size)))))
+        error_axis.hist(
+            prediction_error, bins=bin_count, color="#009E73",
+            edgecolor="white", linewidth=0.6, alpha=0.85)
+        absolute_error = np.abs(prediction_error)
+        mae = float(np.mean(absolute_error))
+        rmse = float(np.sqrt(np.mean(np.square(prediction_error))))
+        p95_absolute_error = float(np.percentile(absolute_error, 95))
+        error_axis.text(
+            0.97, 0.95,
+            f"MAE = {mae:.1f} ms\nRMSE = {rmse:.1f} ms\n"
+            f"P95 |error| = {p95_absolute_error:.1f} ms",
+            ha="right", va="top", transform=error_axis.transAxes, fontsize=8,
+            bbox={"facecolor": "white", "edgecolor": "0.8", "alpha": 0.9,
+                  "boxstyle": "square,pad=0.3"})
+    else:
+        error_axis.text(
+            0.5, 0.5, "No EMA predictions available", ha="center", va="center",
+            transform=error_axis.transAxes)
+    error_axis.set_title("(b) Prediction error distribution")
+    error_axis.set_xlabel("Actual - predicted latency (ms)")
+    error_axis.set_ylabel("Count")
+    error_axis.grid(True, axis="y", alpha=0.25)
+
+    if output_path.suffix.lower() == ".svg":
+        png_path = output_path.with_suffix(".png")
+        svg_path = output_path
+    else:
+        png_path = output_path
+        svg_path = output_path.with_suffix(".svg")
+    figure.savefig(png_path, dpi=200)
+    figure.savefig(svg_path)
+
+    statistics_path = png_path.with_name(
+        f"{png_path.stem}_statistics.csv")
+    error_statistics_path = png_path.with_name(
+        f"{png_path.stem}_prediction_error_statistics.csv")
+    components = (
+        ("Preprocessing", preprocess),
+        ("Model inference", infer),
+        ("Postprocessing", postprocess),
+        ("End-to-end", actual),
+    )
+    with statistics_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["component", "mean_ms", "std_ms", "p95_ms"])
+        for name, values in components:
+            writer.writerow([
+                name,
+                f"{np.mean(values):.3f}",
+                f"{np.std(values):.3f}",
+                f"{np.percentile(values, 95):.3f}",
+            ])
+    with error_statistics_path.open(
+            "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["metric", "value_ms", "sample_count"])
+        if prediction_error.size:
+            absolute_error = np.abs(prediction_error)
+            writer.writerows([
+                ["MAE", f"{np.mean(absolute_error):.3f}",
+                 prediction_error.size],
+                ["RMSE", f"{np.sqrt(np.mean(np.square(prediction_error))):.3f}",
+                 prediction_error.size],
+                ["P95 absolute error",
+                 f"{np.percentile(absolute_error, 95):.3f}",
+                 prediction_error.size],
+            ])
+    logger.info(
+        "Saved {} planner latency samples to {}, {}, {}, and {}",
+        len(samples), png_path, svg_path, statistics_path,
+        error_statistics_path)
 
 
 def _load_text_clip_model(
@@ -1732,8 +1835,6 @@ def main(cfg: DictConfig) -> None:
                         time_to_arrival_s = 0.0
                         time_to_arrival_frame = torch.zeros(
                             1, dtype=torch.long, device=cfg.device)
-                _cuda_synchronize(str(cfg.device))
-                infer_start = time.perf_counter()
                 input_abs_pose = {
                     key: value.detach().clone()
                     for key, value in abs_pose.items()
@@ -1755,6 +1856,8 @@ def main(cfg: DictConfig) -> None:
                 voxel = torch.as_tensor(
                     ego_occ, dtype=torch.float32, device=cfg.device
                 ).unsqueeze(0)
+                _cuda_synchronize(str(cfg.device))
+                infer_start = time.perf_counter()
                 future_motion, motion_dict, _new_abs_pose = generate_next_motion(
                     vae=vae,
                     denoiser=denoiser,
