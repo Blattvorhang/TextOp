@@ -128,6 +128,25 @@ def _is_torchrun() -> bool:
     return "RANK" in os.environ
 
 
+def _meanstd_from_moments(
+    motion_sum: torch.Tensor,
+    motion_square_sum: torch.Tensor,
+    count: int,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Finalize feature statistics without float32 cancellation."""
+    if count <= 0:
+        raise ValueError("Cannot compute mean/std from zero motion frames")
+    mean = motion_sum / count
+    variance = motion_square_sum / count - mean.square()
+    # Tiny negative values are possible even with float64 accumulation when a
+    # feature is nearly constant. They are roundoff, not negative variance.
+    variance = torch.clamp(variance, min=0.0)
+    std = variance.sqrt()
+    if not torch.isfinite(mean).all() or not torch.isfinite(std).all():
+        raise ValueError("Computed mean/std contains NaN or Inf")
+    return mean.float(), std.float()
+
+
 def _save_goal_stats_cache(goal_stats, goal_stats_path: Path) -> None:
     """Persist the cache atomically; only the writer rank saves.
 
@@ -1562,14 +1581,30 @@ class SkeletonPrimitiveDataset(data.IterableDataset):
 
     def _meanstd_cache_is_current(self, meanstd) -> bool:
         if motion_dtype.FeatureVersion == 6:
-            return (
+            metadata_is_current = (
                 isinstance(meanstd, dict)
                 and int(meanstd.get('feature_version', -1)) == 6
                 and meanstd.get('feature_alignment') == 'arrival'
                 and 'mean' in meanstd
                 and 'std' in meanstd
             )
-        return isinstance(meanstd, tuple) and len(meanstd) == 2
+        else:
+            metadata_is_current = (
+                isinstance(meanstd, tuple) and len(meanstd) == 2
+            )
+        if not metadata_is_current:
+            return False
+        mean, std = self._meanstd_cache_tuple(meanstd)
+        return (
+            isinstance(mean, torch.Tensor)
+            and isinstance(std, torch.Tensor)
+            and mean.ndim > 0
+            and std.ndim > 0
+            and mean.shape[-1] == self.nfeats
+            and std.shape[-1] == self.nfeats
+            and bool(torch.isfinite(mean).all())
+            and bool(torch.isfinite(std).all())
+        )
 
     def _meanstd_cache_tuple(self, meanstd):
         if isinstance(meanstd, dict):
@@ -1587,6 +1622,10 @@ class SkeletonPrimitiveDataset(data.IterableDataset):
             )
         if self.std_floor > 0.0:
             std = torch.clamp(std, min=self.std_floor)
+        if not torch.isfinite(mean).all() or not torch.isfinite(std).all():
+            raise ValueError(
+                f"Mean/std at {source_path} contains NaN or Inf"
+            )
         self.mean, self.std = mean, std
         self._stats_device_cache.clear()
 
@@ -2044,8 +2083,12 @@ class SkeletonPrimitiveDataset(data.IterableDataset):
 
     def _compute_meanstd(self) -> Tuple[torch.Tensor, torch.Tensor]:
         """Compute mean and std efficiently"""
-        motion_sum = torch.zeros(self.nfeats)
-        motion_square_sum = torch.zeros(self.nfeats)
+        # Relative-rotation features contain components very close to one.
+        # Accumulating their first and second moments in float32 can make
+        # E[x^2] - E[x]^2 slightly negative and produce a NaN standard
+        # deviation. Keep the moments in float64 and clamp roundoff at zero.
+        motion_sum = torch.zeros(self.nfeats, dtype=torch.float64)
+        motion_square_sum = torch.zeros(self.nfeats, dtype=torch.float64)
         count = 0
 
         # Sample a subset for statistics
@@ -2065,13 +2108,12 @@ class SkeletonPrimitiveDataset(data.IterableDataset):
 
             for primitive_idx in range(self.num_primitive):
                 motion_features = batch_data[primitive_idx]['motion']
-                motion_sum += motion_features.sum(dim=(0, 1))
-                motion_square_sum += motion_features.square().sum(dim=(0, 1))
+                motion_features64 = motion_features.to(torch.float64)
+                motion_sum += motion_features64.sum(dim=(0, 1))
+                motion_square_sum += motion_features64.square().sum(dim=(0, 1))
                 count += motion_features.shape[0] * motion_features.shape[1]
 
-        mean = motion_sum / count
-        std = (motion_square_sum / count - mean.square()).sqrt()
-        return mean, std
+        return _meanstd_from_moments(motion_sum, motion_square_sum, count)
 
     def _compute_meanstd_V2(self) -> Tuple[torch.Tensor, torch.Tensor]:
         all_mp_data = []
