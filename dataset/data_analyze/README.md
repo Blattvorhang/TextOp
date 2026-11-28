@@ -54,9 +54,28 @@ python3 dataset/data_analyze/self_collision/estimate_self_collision_removal.py \
   --input dataset/data_analyze/analysis_output/hiphi_self_collision_after_tpose/severe_intervals.json
 ```
 
-第二步只把命中阈值的动作的 T-pose 保留区间计入拟剔除量，不重复计算已删首尾。两步都不改写原始 NPZ。
+第二步保留原有的整条动作拟剔除统计，并额外生成同目录下的 `preprocess_plan.json`。计划覆盖索引中的每条动作，先应用 T-pose 的 `keep_intervals_frames`，再从中减去命中 3 cm 连续接触、0.5 秒持续时间和 5 cm 峰值规则的严重自碰撞区间；区间前后成为互相独立的输出 motion，不跨删除区间拼接。默认不扩张碰撞区间，可用 `--collision-padding-s` 在生成计划时设置。两步都不改写原始 NPZ。
+
+HiPhi 打包脚本只消费该离线计划，不在预处理阶段重新运行 MuJoCo 检测：
+
+```bash
+python3 dataset/data_process/pack_hiphi_to_textop.py \
+  --dataset-dir /ALG/hanyi/dataset/hiphi \
+  --output data/hiphi/packed_g1_clean \
+  --preprocess-plan dataset/data_analyze/analysis_output/hiphi_self_collision_after_tpose/preprocess_plan.json \
+  --bones-mix-dir data/bones-seed/motion_lib_filtered \
+  --bones-mix-ratio 0.15
+```
+
+如果 HiPhi samples 已完整写完、仅在随后 BONES 阶段失败，可在原命令中增加 `--reuse-existing-hiphi`。脚本会根据预处理计划逐个检查所有预期 sample，完整时直接重建 manifest 并从 BONES 阶段继续；存在任何缺失文件则拒绝复用。
+
+打包器严格校验计划是否完整覆盖 `filenames.txt`，并核对每个 NPZ 的帧数和 FPS。切分后的 sample 保留原始 `_source`，新增 `_source_interval_frames`；输出目录中的 `preprocess_manifest.json` 记录计划哈希、所有源区间、实际 sample 路径以及被 `--min-frames` 跳过的短片段。
+
+指定 `--bones-mix-dir` 后，`aug_fall_recovery/` 中的增强恢复动作会全量加入 train，并同时写入 `getup=true` 和训练代码已有的 `_recovery_boost=true`；其余 BONES-SEED 数据按 `--bones-mix-seed` 确定性随机抽取。`--bones-mix-ratio` 表示这些普通 BONES 记录在最终 `train.pkl` 中的目标记录占比，默认 0.15；BONES 不进入 val，验证集保持纯 HiPhi。`bones_mix_manifest.json` 保存具体抽样清单，`mix_statistics.json` 同时报告各来源的记录数、帧数、小时数及 getup 占比。
 
 当前独立扫描的 35,252 条动作均有效、0 错误；T-pose 删除 14,375,587 帧（79.8644 小时），其余 96,926,174 帧参加自碰撞检测。按 3 cm 连续接触、区间至少 0.5 秒且峰值至少 5 cm 的整条动作剔除规则，拟剔除 2,897 条的保留部分，共 8,860,102 帧（49.2228 小时，占 T-pose 后时长 9.14%）；最终拟保留 88,066,072 帧（489.2560 小时）。详见 `analysis_output/hiphi_self_collision_after_tpose/removal_estimate.json` 和 `analysis_output/dataset_statistics/duration_comparison/`。
+
+实际区间切分计划仍命中上述 2,897 条动作，但只删除其中 11,382 个合格区间，共 1,611,045 帧；最终生成 46,237 个片段、保留 95,315,129 帧（529.5285 小时），其中 26 条动作没有剩余区间。上段 489.2560 小时保留为“整条删除”策略的对照统计。
 
 HiPhi 镜像可加 `--mirror-policy inherit` 复用原片的碰撞结果，且只读取镜像的帧数、FPS 和文件指纹；缺少原片或时间轴不一致时会独立扫描。输出用 `collision_method=mirror_inherited` 和 `evidence_source` 标明来源。镜像碰撞深度并不严格等于原片：现有独立扫描按 5 cm / 0.5 秒规则有 502 对仅镜像命中、560 对仅原片命中，所以该模式仅适合快速初筛，正式拟剔除统计应保留默认的 `independent`。建议给继承模式指定单独的 `--output` 目录，避免与既有精确结果混用。
 

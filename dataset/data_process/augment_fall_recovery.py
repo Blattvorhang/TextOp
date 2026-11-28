@@ -29,7 +29,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from dataset.data_process.pack_motion_lib_to_textop import TARGET_DOF_NAMES
 
-DEFAULT_INPUT_DIR = REPO_ROOT / "data/motion_lib_filtered"
+DEFAULT_INPUT_DIR = REPO_ROOT / "data/bones-seed/motion_lib_filtered"
 DEFAULT_OUTPUT_SUBDIR = "aug_fall_recovery"
 PREFIX_ONLY_OUTPUT_SUBDIR = "aug_fall_recovery_prefix_only"
 DEFAULT_OCC_HIPC_ROOT = REPO_ROOT / "occHIPC"
