@@ -195,4 +195,4 @@ _build
 
 artifacts/
 
-dataset/data_analyze/analysis_output/
+analysis_output/

@@ -6,6 +6,9 @@ This project uses two Python environments. It's recommended to use conda for env
 
 We provide pretrained checkpoints for RobotMDAR and Tracker.
 
+The asynchronous TextOp reference-history architecture is documented in
+[`TextOpRobotMDAR/docs/reference_history_planner.md`](TextOpRobotMDAR/docs/reference_history_planner.md).
+
 Clone the repository with submodules:
 
 ```bash
@@ -46,6 +49,20 @@ pip install -e TextOpRobotMDAR
 
 pip install git+https://github.com/openai/CLIP.git
 ```
+
+CLIP's `ViT-B/32` weights must be available before training. On a remote
+machine with restricted outbound HTTPS, copy `ViT-B-32.pt` to the machine and
+point the run at it:
+
+```bash
+mkdir -p ~/.cache/clip
+scp /path/to/ViT-B-32.pt ~/.cache/clip/ViT-B-32.pt
+export TEXTOP_CLIP_PATH=$HOME/.cache/clip/ViT-B-32.pt
+```
+
+The DDP DAR launcher checks this file before loading the dataset. The same
+path can be supplied to any command with
+`data.clip_model_path=/path/to/ViT-B-32.pt`.
 
 Set the environment variables:
 ```bash

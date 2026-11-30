@@ -7,16 +7,10 @@ defaults:
   # intentionally separate and remains controlled by train.manager.stages.
   - condition_stage: text_goal_finetune
 
-expname: BONES-SEED-FUTURE-64-TEXT
+expname: HIPHI-FUTURE-64-ROT-MAT
 task: train-dar
 
 data:
-  datadir: ./dataset/HIPHI-29dof-FULL-50fps
-  # V6 joint_state targets the full-wrist G1 model directly.
-  dof_dim: 29
-  history_len: 16
-  future_len: 64
-  num_primitive: 3
   batch_size: 256
   weighted_sample: true
   preload_ram: true

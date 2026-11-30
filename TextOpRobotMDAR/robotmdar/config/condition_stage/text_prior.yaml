@@ -1,8 +1,6 @@
 # @package _global_
 # Text motion-prior condition/loss profile. Selected by train_dar.yaml.
 
-expname: text_prior
-
 data:
   load_text_embeddings: true
   augmentation_enabled: true

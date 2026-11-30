@@ -2,8 +2,6 @@
 # Text + goal fine-tuning condition/loss profile. Selected by Hydra. Rollout
 # remains controlled independently by train.manager.use_rollout and stages.
 
-expname: HIPHI-FUTURE-64-ROT-MAT
-
 data:
   load_text_embeddings: true
   augmentation_enabled: true
